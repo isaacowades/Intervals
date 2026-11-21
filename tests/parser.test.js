@@ -4,7 +4,7 @@
      264dba1). They must still give the same plan, with no notes or warnings. If a change is meant to alter one,
      replace that entry by hand and say why in the commit.
    - typo slips read the same as the clean form, unread numbers are reported, group repeats match the plan
-     written out in full, and each explanation's line times add up to the total.
+     written out in full, a name before dash groups names each group as typed, and each explanation's line times add up to the total.
    Exits 1 if anything fails. No dependencies beyond Node. */
 const fs=require('fs'),path=require('path'),vm=require('vm');
 const html=fs.readFileSync(path.join(__dirname,'..','index.html'),'utf8');
@@ -58,8 +58,18 @@ check(/30 min 12 s/.test(parsePlan('5-12-30:12').notes[0]||''),'a colon time of 
 check(/rounded to 30s/.test(parsePlan('5-12-30.2').notes[0]||''),'a rounded decimal is noted');
 check(!parsePlan('4-10-1:30').notes.length,'a short colon time gets no note');
 
-// 6. Explanation lines add up to the total, for every input above.
-const all=new Set([...Object.keys(base),...same.flat(),...reps.flat()]);
+// 6. A name before dash groups names every group, repeats included, and keeps the case it was typed in.
+const names=['curl-up 4-10-10-30/2-10-10-30/1-10-10','side plank L 4-10-10/2-10-10','Curl-Up 5-12-30:2','2m warmup then bird dog R 3-10-10','plank 1m, rest 15s, side plank 30s'];
+const works=t=>[...new Set(parsePlan(t).intervals.filter(i=>i.kind==='work').map(i=>i.label))].join('|');
+check(works(names[0])==='Curl-up','every group in a run takes the name');
+check(works(names[1])==='Side plank L','a name keeps its capitals');
+check(sig(names[2])===sig('5-12-30:2')&&works(names[2])==='Curl-Up','a named group still repeats');
+check(works(names[3])==='Bird dog R','a name after "then" stops at "then"');
+check(parsePlan(names[1]).lines[0].text==='4 rounds · 10s side plank L · 10s rest','the explanation uses the name as typed');
+for(const t of names)check(!parsePlan(t).ignored.length&&!parsePlan(t).errors.length,`"${t}" should leave nothing unread`);
+
+// 7. Explanation lines add up to the total, for every input above.
+const all=new Set([...Object.keys(base),...same.flat(),...reps.flat(),...names]);
 for(const t of all){
   const r=parsePlan(t),tot=r.intervals.reduce((a,b)=>a+b.secs,0),sum=r.lines.reduce((a,b)=>a+b.secs,0);
   check(tot===sum,`explanation of "${t}" adds to ${durTxt(sum)}, plan is ${durTxt(tot)}`);

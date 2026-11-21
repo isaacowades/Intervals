@@ -307,14 +307,23 @@ function normalize(t){
   const unit=v=>/[:sm]/.test(v)?v:v+'s';
   const groups=[];
   t=t.replace(new RegExp(`(?<![\\d:.])(\\d+)-(${V})(?:-(${V}))?(?:-(${V}))?(?::(\\d)|x(\\d+))?(?![\\d:.a-z-])`,'g'),(all,n,w,r,b,k1,k2)=>{
-    let g=`${n}x${unit(w)}`+(r&&parseFloat(r)>0?`/${unit(r)}`:'');
-    if(b)g+=`, ${unit(b)} setrest`;
-    const k=+(k1||k2||1);
-    if(k>1)g=`${k} repeats (${g})`;
-    groups.push(g);return ''+(groups.length-1)+'';
+    groups.push({n,w:unit(w),r:r&&parseFloat(r)>0?unit(r):'',b:b?unit(b):'',k:+(k1||k2||1)});
+    return ''+(groups.length-1)+'';
   });
   t=t.replace(/\s*[\/\s]\s*/g,', ').replace(/\s*[\/\s]\s*/g,', ');
-  t=t.replace(/(\d+)/g,(m,i)=>groups[i]);
+  // A name just before a run of groups ("curl-up 4-10-10-30/2-10-10-30/1-10-10") names every group in the run,
+  // and goes inside a repeat's brackets so the repeat still reads.
+  const mk=(g,name)=>{
+    let x=`${name?name+' ':''}${g.n}x${g.w}`+(g.r?`/${g.r}`:'');
+    if(g.b)x+=`, ${g.b} setrest`;
+    return g.k>1?`${g.k} repeats (${x})`:x;
+  };
+  t=t.replace(/((?:[a-z][a-z'-]*\s+)*)(\d+(?:, \d+)*)/g,(all,pre,run)=>{
+    const ws=pre.trim().split(/\s+/).filter(Boolean);let i=ws.length;
+    while(i>0&&!FILLER.has(ws[i-1]))i--;
+    const name=ws.slice(i).join(' '),keep=ws.slice(0,i).join(' ');
+    return (keep?keep+' ':'')+run.match(/\d+/g).map(j=>mk(groups[j],name)).join(', ');
+  });
   return t;
 }
 function splitTop(t){
@@ -404,8 +413,9 @@ function parseSeg(seg,rep){
   }
   const kinds=items.map(it=>{
     const kind=it.rest?'rest':/^(warmup|cooldown)/.test(it.label)?'easy':'work';
-    const label=it.rest?'Rest':it.label==='warmup'?'Warm-up':it.label==='cooldown'?'Cool-down':it.label?it.label.replace(/^\w/,c=>c.toUpperCase()):'Work';
-    return {secs:it.secs,kind,label,replace:!!it.replace};
+    const name=kind==='work'&&it.label?it.label.split(' ').map(x=>rep.cases.get(x)||x).join(' '):'';   // as typed: "side plank L"
+    const label=it.rest?'Rest':it.label==='warmup'?'Warm-up':it.label==='cooldown'?'Cool-down':name?name.replace(/^[a-z]/,c=>c.toUpperCase()):'Work';
+    return name?{secs:it.secs,kind,label,name,replace:!!it.replace}:{secs:it.secs,kind,label,replace:!!it.replace};
   });
   const res=[];
   for(let r=1;r<=count;r++)for(const k of kinds)res.push({...k,tags:count>1?[`Set ${r}/${count}`]:[]});
@@ -421,15 +431,16 @@ function durTxt(s){
   const h=Math.floor(s/3600),m=Math.floor(s%3600/60),x=String(s%60).padStart(2,'0');
   return h?`${h}:${String(m).padStart(2,'0')}:${x}`:`${m}:${x}`;
 }
-function itemTxt(it){return durTxt(it.secs)+' '+(it.kind==='rest'?'rest':it.label.toLowerCase())}
+function itemTxt(it){return durTxt(it.secs)+' '+(it.kind==='rest'?'rest':it.name||it.label.toLowerCase())}
 function describe(d){
   if(d.inner){const t=d.inner.map(describe).join(', then ');return d.count<2?t:d.repeat?`${d.count} × (${t})`:`${d.count} rounds of (${t})`}
   const t=d.items.map(itemTxt).join(' · ');
   return d.count>1?`${d.count} rounds · ${t}`:t;
 }
 function parsePlan(text){
-  const rep={skipped:[],ignored:[]};
   const {text:clean,read}=tidy(text);
+  const rep={skipped:[],ignored:[],cases:new Map()};   // each word's spelling as first typed, for names
+  for(const w of clean.match(/[a-z][a-z'-]*/gi)||[]){const k=w.toLowerCase();if(!rep.cases.has(k))rep.cases.set(k,w)}
   const segs=splitTop(normalize(clean)).map(seg=>parseSeg(seg,rep));
   const grouped=segs.filter(r=>r.length>1&&r.some(x=>x.tags.length&&x.kind!=='rest'));
   if(grouped.length>1)grouped.forEach((r,k)=>r.forEach(x=>{x.tags=[`Group ${k+1}/${grouped.length}`].concat(x.tags)}));
