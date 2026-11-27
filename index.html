@@ -622,7 +622,7 @@ function tick(){
   }
   if(steps){
     // The tone was booked ahead on the audio clock; play it now only if it wasn't (audio was down, or time jumped).
-    if(steps===1&&!booked.has(idx+':p'))phaseTone(plan[idx]);
+    if(booked.has(idx+':p'))toneFor=idx;else if(steps===1)stepTone();
     speak(plan[idx].label);pruneBooked();markList();saveRun(true);
   }
   bookAhead();
@@ -634,23 +634,23 @@ let rafOn=false,lastDraw=0;
 function loop(t){if(!running){rafOn=false;return}requestAnimationFrame(loop);if(t-lastDraw<30)return;lastDraw=t;safeTick()}
 function kick(){if(running&&!rafOn){rafOn=true;requestAnimationFrame(loop)}}
 function safeTick(){try{tick()}catch(e){}}
-setInterval(()=>{safeTick();kick();keepAudio();if(running&&needWake&&document.visibilityState==='visible'&&document.hasFocus())requestWake()},250);
+setInterval(()=>{safeTick();kick();keepAudio();if(running&&audioOk())keepAlive(true);if(running&&needWake&&document.visibilityState==='visible'&&document.hasFocus())requestWake()},250);
 
 function start(){
   if(!plan.length)return;
   if(finished){resetTimer()}
   initAudio();
   running=true;lastT=performance.now();lastSec=null;unbook();
-  if(idx===0&&elapsed===0)phaseCue(plan[0]);
+  if(idx===0&&elapsed===0)phaseCue();
   requestWake();kick();render();markList();saveRun(true);
 }
-function pause(){running=false;unbook();releaseWake();render();saveRun(true)}
-function resetTimer(){running=false;idx=0;elapsed=0;finished=false;lastSec=null;unbook();releaseWake();clearRun();reloads=0;buildPlan();renderList();render()}
-function finish(){running=false;finished=true;idx=plan.length;unbook();releaseWake();clearRun();beep(1320,.18,.3);setTimeout(()=>beep(1320,.18,.3),260);setTimeout(()=>beep(1760,.5,.3),520);speak('Done');markList();render()}
+function pause(){running=false;unbook();keepAlive(false);releaseWake();render();saveRun(true)}
+function resetTimer(){running=false;idx=0;elapsed=0;finished=false;lastSec=null;toneFor=-1;unbook();keepAlive(false);releaseWake();clearRun();reloads=0;buildPlan();renderList();render()}
+function finish(){running=false;finished=true;idx=plan.length;unbook();releaseWake();clearRun();beep(1320,.18,.3);setTimeout(()=>beep(1320,.18,.3),260);setTimeout(()=>beep(1760,.5,.3),520);setTimeout(()=>{if(!running)keepAlive(false)},1500);speak('Done');markList();render()}
 function jump(i){
   if(i<0)i=0;if(i>=plan.length){if(running||!finished)finish();return}
-  finished=false;idx=i;elapsed=0;lastSec=null;lastT=performance.now();unbook();
-  if(running)phaseCue(plan[idx]);
+  finished=false;idx=i;elapsed=0;lastSec=null;toneFor=-1;lastT=performance.now();unbook();
+  if(running)phaseCue();
   markList();render();saveRun(true);
 }
 
@@ -661,6 +661,21 @@ function initAudio(){
   if(ctx&&ctx.state==='closed')ctx=null;
   if(!ctx){try{ctx=new (window.AudioContext||window.webkitAudioContext)();ctx.onstatechange=onAudioState}catch(e){ctx=null}}
   resumeAudio();
+  // iOS opens the audio output only for sound started during a tap: start a blank sound now, inside the tap.
+  if(ctx)try{const b=ctx.createBufferSource();b.buffer=ctx.createBuffer(1,1,ctx.sampleRate);b.connect(ctx.destination);b.start(0)}catch(e){}
+  if(running)keepAlive(true);
+}
+/* While a workout runs, an inaudible sound plays without a break, so iOS keeps the audio output open between
+   beeps instead of closing it and cutting the next beep while it reopens (worst with Bluetooth). */
+let alive=null;
+function keepAlive(on){
+  if(!on||!running||!ctx||!soundOn){if(alive){try{alive.stop()}catch(e){}alive=null}return}
+  if(alive||ctx.state!=='running')return;
+  try{
+    const n=ctx.sampleRate,buf=ctx.createBuffer(1,n,n),d=buf.getChannelData(0);
+    for(let i=0;i<n;i++)d[i]=i%2?1e-4:-1e-4;   // about -80 dB at the top of the range: silent, but not "nothing"
+    const src=ctx.createBufferSource();src.buffer=buf;src.loop=true;src.connect(ctx.destination);src.start();alive=src;
+  }catch(e){alive=null}
 }
 let lastResume=0;
 function resumeAudio(){
@@ -670,8 +685,14 @@ function resumeAudio(){
 }
 function onAudioState(){
   if(!ctx)return;
-  if(ctx.state!=='running'){unbook();if(running)resumeAudio()}   // booked beeps would play late once it resumes
-  else if(running)bookAhead();
+  if(ctx.state!=='running'){unbook();if(alive){try{alive.stop()}catch(e){}alive=null}if(running)resumeAudio()}   // booked beeps would play late once it resumes
+  else if(running){
+    keepAlive(true);
+    // The audio often starts a moment after Start: sound the step's tone now if it was missed, unless the step
+    // is already more than 1.5 s in.
+    if(toneFor!==idx&&elapsed<1500&&idx<plan.length)stepTone();
+    bookAhead();
+  }
   renderNote();
 }
 function keepAudio(){if(running&&soundOn&&ctx&&ctx.state!=='running'&&performance.now()-lastResume>1000)resumeAudio()}
@@ -688,7 +709,9 @@ function beep(f,d,vol){
 }
 const TONES={work:[1320,.45,.3],rest:[620,.5,.3],easy:[990,.3,.25],prep:[990,.3,.25]};
 function phaseTone(it){beep(...(TONES[it.kind]||TONES.easy))}
-function phaseCue(it){phaseTone(it);speak(it.label)}
+let toneFor=-1;   // the step whose opening tone has sounded (or is booked)
+function stepTone(){if(audioOk()){phaseTone(plan[idx]);toneFor=idx}else if(soundOn)resumeAudio()}
+function phaseCue(){stepTone();speak(plan[idx].label)}
 const booked=new Map();   // "interval:what" -> {o, at}
 function book(key,at,f,d,vol){
   if(booked.has(key))return;
@@ -766,7 +789,7 @@ function showSound(){
   const svg='<svg viewBox="0 0 24 24" aria-hidden="true">'+SPEAKER+(soundOn?'<path d="M16 9a4 4 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11"/>':'<path d="M16 9l5 6M21 9l-5 6"/>')+'</svg>';
   for(const b of [$('sound'),$('sound2')]){b.setAttribute('aria-pressed',soundOn);b.setAttribute('aria-label',soundOn?'Sound on':'Sound off');b.innerHTML=svg}
 }
-function toggleSound(){soundOn=!soundOn;showSound();store('ic-sound',soundOn?'1':'0');if(soundOn)initAudio()}
+function toggleSound(){soundOn=!soundOn;showSound();store('ic-sound',soundOn?'1':'0');if(soundOn)initAudio();else keepAlive(false)}
 /* No scrolling or zooming during a workout: a pinch, drag or double tap from a sweaty hand shouldn't move the
    clock. touch-action covers most of it; these cover iOS's pinch gesture and rubber-band scrolling. */
 const noGesture=e=>{if(document.body.classList.contains('workout'))e.preventDefault()};
