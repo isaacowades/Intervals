@@ -634,7 +634,7 @@ let rafOn=false,lastDraw=0;
 function loop(t){if(!running){rafOn=false;return}requestAnimationFrame(loop);if(t-lastDraw<30)return;lastDraw=t;safeTick()}
 function kick(){if(running&&!rafOn){rafOn=true;requestAnimationFrame(loop)}}
 function safeTick(){try{tick()}catch(e){}}
-setInterval(()=>{safeTick();kick();keepAudio();if(running&&audioOk())keepAlive(true);if(running&&needWake&&document.visibilityState==='visible'&&document.hasFocus())requestWake()},250);
+setInterval(()=>{safeTick();kick();watchAudio();keepAudio();if(running&&audioOk())keepAlive(true);if(running&&needWake&&document.visibilityState==='visible'&&document.hasFocus())requestWake()},250);
 
 function start(){
   if(!plan.length)return;
@@ -659,6 +659,10 @@ function jump(i){
 function initAudio(){
   try{if(navigator.audioSession)navigator.audioSession.type='playback'}catch(e){}
   if(ctx&&ctx.state==='closed')ctx=null;
+  if(ctx&&(frozen||(ctx.state!=='running'&&performance.now()-lastResume>1500))){   // stuck: replace it, in this tap
+    unbook();if(alive){try{alive.stop()}catch(e){}alive=null}
+    const old=ctx;ctx=null;frozen=false;old.onstatechange=null;try{old.close().catch(()=>{})}catch(e){}
+  }
   if(!ctx){try{ctx=new (window.AudioContext||window.webkitAudioContext)();ctx.onstatechange=onAudioState}catch(e){ctx=null}}
   resumeAudio();
   // iOS opens the audio output only for sound started during a tap: start a blank sound now, inside the tap.
@@ -696,7 +700,21 @@ function onAudioState(){
   renderNote();
 }
 function keepAudio(){if(running&&soundOn&&ctx&&ctx.state!=='running'&&performance.now()-lastResume>1000)resumeAudio()}
-function audioOk(){return soundOn&&ctx&&ctx.state==='running'}
+function audioOk(){return soundOn&&ctx&&ctx.state==='running'&&!frozen}
+/* iOS can leave the audio "running" with its clock stopped and no sound until the app restarts. Watch the clock;
+   if it stands still for a second while it should run, treat the sound as stopped, so the next tap rebuilds it. */
+let frozen=false,lastCT=-1,lastCTAt=0,muteSince=0;
+function watchAudio(){
+  const now=performance.now();
+  if(ctx&&ctx.state==='running'){
+    if(ctx.currentTime!==lastCT){lastCT=ctx.currentTime;lastCTAt=now;if(frozen){frozen=false;renderNote()}}
+    else if(!frozen&&now-lastCTAt>1000){frozen=true;unbook();renderNote()}
+  }else{lastCT=-1;lastCTAt=now}
+  const mute=running&&soundOn&&!audioOk();
+  if(mute&&!muteSince)muteSince=now;else if(!mute&&muteSince)muteSince=0;
+  if(mute&&now-muteSince>2000&&!document.body.classList.contains('muted'))renderNote();
+  else if(!mute&&document.body.classList.contains('muted'))renderNote();
+}
 function tone(f,d,vol,at){
   const o=ctx.createOscillator(),g=ctx.createGain(),t=Math.max(at,ctx.currentTime);
   o.type='square';o.frequency.value=f;g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(vol*.5,t+.01);g.gain.setValueAtTime(vol*.5,t+d-.03);g.gain.linearRampToValueAtTime(0,t+d);
@@ -772,7 +790,7 @@ function onReturn(){
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')onReturn()});
 window.addEventListener('focus',onReturn);
 window.addEventListener('pageshow',onReturn);
-document.addEventListener('pointerdown',()=>{if(soundOn&&(running||ctx)&&(!ctx||ctx.state!=='running'))initAudio();if(running&&!wake&&!document.hidden)requestWake()},{capture:true,passive:true});
+document.addEventListener('pointerdown',()=>{if(soundOn&&(running||ctx)&&(!ctx||ctx.state!=='running'||frozen))initAudio();if(running&&!wake&&!document.hidden)requestWake()},{capture:true,passive:true});
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')saveRun(true)});
 window.addEventListener('pagehide',()=>saveRun(true));
 $('note').addEventListener('click',()=>{initAudio();renderNote()});   // a click counts as the tap iOS needs before sound
@@ -857,11 +875,13 @@ function restoreRun(r){
 /* During a workout the page can't scroll, so the note is one line and takes the place of the hold hint. */
 function renderNote(){
   const el=$('note'),wk=document.body.classList.contains('workout');
-  document.body.classList.toggle('noted',!!reloads);
-  if(!reloads){if(!el.hidden)el.hidden=true;return}
-  const n=reloads===1?'once':reloads+' times',mute=running&&soundOn&&!audioOk();
-  let t=wk?`Reloaded ${n} (last ${reloadAt}) and resumed`:`The app reloaded ${n} during this workout (last at ${reloadAt}) and picked up where you were.`;
-  if(mute)t+=wk?' · Tap here for sound':' Tap here to bring the sound back.';
+  const mute=running&&soundOn&&!audioOk(),lost=mute&&muteSince&&performance.now()-muteSince>2000;
+  document.body.classList.toggle('muted',!!lost);
+  document.body.classList.toggle('noted',!!reloads||!!lost);
+  if(!reloads&&!lost){if(!el.hidden)el.hidden=true;el.classList.remove('tap');return}
+  const n=reloads===1?'once':reloads+' times';
+  let t=!reloads?'Sound stopped · Tap here to bring it back':wk?`Reloaded ${n} (last ${reloadAt}) and resumed`:`The app reloaded ${n} during this workout (last at ${reloadAt}) and picked up where you were.`;
+  if(mute&&reloads)t+=wk?' · Tap here for sound':' Tap here to bring the sound back.';
   el.classList.toggle('tap',mute);
   if(el.hidden)el.hidden=false;
   if(el.textContent!==t)el.textContent=t;
